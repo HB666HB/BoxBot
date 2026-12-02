@@ -1,0 +1,145 @@
+ArduinoProgram - version history
+================================
+
+---------------------------------------------------------------
+20261202_1134   2026-12-02 11:34   COMPETITION-READY RELEASE
+  Pairs with 识别程序_20261202_1134.py
+
+  This is the version to bring to the competition.
+
+  Changes vs 20261201_1312:
+    + Motor direction soft switches added (lines 513~520):
+        SWAP_FB        forward <-> backward
+        SWAP_LR        left   <-> right
+        MOTOR_B_SWAP   flip channel B only   (rarely needed)
+        MOTOR_C_SWAP   flip channel C only   (rarely needed)
+      You no longer edit the motor functions to fix direction.
+    + ALWAYS_RUN set to false  <-- competition setting
+         false = the referee remote controls start/stop (press once = run,
+                 press again = stop; the module latches the level)
+         true  = ignore A4, run immediately on boot (bench testing only)
+    + Version header / file layout cleaned up.
+
+  SERVO NOTE (important, carried over):
+      The servo is driven by PURE SOFTWARE pulses - no timer, no Servo
+      library. When idle, D10 is held LOW so the servo receives no signal
+      at all and physically cannot move by itself. This was the fix for
+      "servo occasionally twitches when it should be still".
+
+  KEY LINES (they shift if you add/remove comments - search the keyword
+  instead of counting lines if unsure):
+      166   const bool ALWAYS_RUN = false;        competition must be false
+      176   const int A4_ACTIVE_LEVEL = HIGH;     referee remote is latching
+      188   const int A4_PIN_MODE = INPUT;        same as the old Mixly build
+      513   const bool SWAP_FB = false;           flip if F drives backwards
+      516   const bool SWAP_LR = false;           flip if L turns right
+      519   const bool MOTOR_B_SWAP = false;      single-channel reversed
+      520   const bool MOTOR_C_SWAP = false;      single-channel reversed
+      935   link.begin(9600);                     must match OpenMV BAUDRATE
+
+  Compile check: arduino:avr:uno -> OK
+    flash 9104 bytes (28%), SRAM 742 bytes (36%)
+    src/ contains only RcReceiver (no servo library is linked any more)
+
+---------------------------------------------------------------
+---------------------------------------------------------------
+20261201_1312   2026-12-01 13:12   MIXLY-ALIGNED + NOISE PROOF
+  Pairs with 识别程序_20261201_1331.py
+
+  ★ 1) Execution order rebuilt to match the old Mixly program
+       Old Mixly did: read A4 state first -> switch() -> drive motors.
+       It never drove a motor before checking the remote.
+       This version does the same:
+           read A4 -> set runState -> if 0: STOP + drainLink + return
+       The serial port is NOT even read while stopped, so noise
+       arriving on D2 can never reach the motors.
+
+  ★ 2) Strict command validation
+       Accepts only: S / A / E / T  and  <letter>,<digits>
+       Rejects: "20", ",2", "SS", "L0,8L00", "F,L,00S", "L,999", ...
+       After BAD_LINE_LIMIT (10) consecutive rejects -> stop, because
+       that means the wire is bad, not just a single glitch.
+       Also: half-received lines are dropped after 50 ms so a broken
+       frame cannot fuse with the next one.
+
+  ★ 3) Servo driver replaced with PURE SOFTWARE pulse generation
+       No timer, no Servo library, no interrupt at all.
+
+       Why: the robot showed "servo twitches when it should be idle".
+       Root causes found:
+         - Stock Servo library owns Timer1 and fires an interrupt every
+           20 ms. That corrupts SoftwareSerial bit sampling (52 us/bit
+           at 19200) and the long serial loop in turn delays the servo
+           interrupt, jittering the pulse width.
+         - Switching to Timer2ServoPwm only moved the conflict from
+           Timer1 to Timer2 - the fundamental problem remained.
+         - Timer2ServoPwm also has an internal "sentinel channel"
+           (index MAX_SERVOS) whose pin field is never initialised; if
+           the ISR walks onto it, it writes a pulse to a random pin -
+           possibly D10, which is the servo pin.
+
+       How it works now:
+         - Idle: D10 is held LOW -> the servo receives no signal at all
+           -> it physically cannot move by itself.
+         - During an action: a burst of 20 ms-period pulses is generated
+           in software for holdMs milliseconds.
+         - After the action: D10 is driven LOW again, back to "dead".
+
+       Cost: the sketch blocks during an action (it had to block anyway
+       to let the servo travel). Serial bytes arriving meanwhile are
+       drained afterwards. The servo libraries were removed from src/
+       so nothing can accidentally re-enable a timer-based driver.
+
+  ★ 4) Baud rate 19200 -> 9600
+       104 us per bit instead of 52 - twice the interrupt headroom.
+       ⚠ OpenMV must also use BAUDRATE = 9600 or nothing arrives.
+
+  ★ 5) New E command (escape)
+       Lift the blade -> pause -> long reverse. NO forward motion.
+       Used when the robot is stuck on top of the opponent and
+       plain reversing cannot break free (blade hooked / chassis pressed).
+
+  Config summary:
+       ALWAYS_RUN        false  (true = ignore A4, run on boot for bench tests)
+       A4_ACTIVE_LEVEL   HIGH   (referee remote is latching: press = HIGH)
+       A4_PIN_MODE       INPUT  (same as the old Mixly program)
+       CHARGE_MS         180    (forward dash before lifting the blade)
+       ATTACK_UP_MS      220    / ATTACK_DOWN_MS 200
+       RETREAT_MS        380    / RETREAT_SPEED 210
+       ATTACK_BURST_MAX  3      / ESCAPE_BACK_MS 650
+       ESCAPE_LIFT_MS    200    / ESCAPE_LIFT_HOLD_MS 120
+
+  Timing (must stay under OpenMV's ATTACK_HOLD_MS = 2500):
+       normal attack  = 1100 ms
+       escape attack  = 2110 ms   (worst case)
+       E escape       = 1170 ms
+
+  Compile check: arduino:avr:uno -> OK
+    flash 9104 bytes (28%), SRAM 742 bytes (36%)
+    (smaller than before: both Servo libraries removed from src/)
+
+---------------------------------------------------------------
+20261201_1312 fixes applied in the same session
+  - handleLine(): blen was zeroed before the length check, so
+    single-character commands (S/A/E/T) were always rejected with
+    "格式错误:长度". Now the length is saved into lineLen first.
+  - Servo library swapped to Timer2ServoPwm (Timer1 conflict).
+  - link.begin 19200 -> 9600.
+
+---------------------------------------------------------------
+20261129_1137
+  Added CHARGE_MS (forward dash before lifting) and E escape command.
+  Compile check: OK (flash 8930 bytes)
+
+---------------------------------------------------------------
+20261129_1019
+  Attack + retreat + escape after 3 consecutive attacks.
+
+---------------------------------------------------------------
+20261129_1016
+  doAttack() charges, lifts, drops, then retreats.
+
+---------------------------------------------------------------
+20261128 / 20261121 / 20261113 / 20261111
+  Earlier iterations: servo library fixes, flip command, direction
+  test build, actuator architecture (decision moved to OpenMV).
